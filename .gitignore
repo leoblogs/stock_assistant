@@ -1,0 +1,33 @@
+# Environments
+.env
+.venv/
+env/
+venv/
+ENV/
+.uv/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+
+# Node
+node_modules/
+dist/
+.npm
+package-lock.json
+
+# IDE
+.vscode/
+.idea/
+.DS_Store
+
+# Project Specific
+config.json
+mcp_servers/
+backend/__pycache__/
+frontend/node_modules/
+frontend/dist/
+frontend/package-lock.json
