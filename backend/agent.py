@@ -58,7 +58,12 @@ class StockAgent:
             print(f"Tool Calls: {[tc.function.name for tc in response_message.tool_calls]}")
         print("="*50 + "\n")
         
-        messages.append(response_message)
+        # Convert to dict for easier handling and serialization
+        assistant_msg_dict = response_message.model_dump()
+        # Some providers don't like null content in assistant messages even with tool_calls
+        if assistant_msg_dict.get("content") is None:
+            assistant_msg_dict["content"] = ""
+        messages.append(assistant_msg_dict)
         
         # 2. Handle tool calls
         if response_message.tool_calls:
@@ -72,20 +77,26 @@ class StockAgent:
                 
                 try:
                     tool_result = await self.mcp_manager.call_mcp_tool(server_name, tool_name, arguments)
-                    # tool_result is the "result" field of JSON-RPC response
-                    # According to MCP spec, it should contain "content" list
-                    content = tool_result.get("content", [])
+                    # Extract text content from MCP result
+                    content_list = tool_result.get("content", [])
+                    text_parts = []
+                    for item in content_list:
+                        if isinstance(item, dict) and item.get("type") == "text":
+                            text_parts.append(item.get("text", ""))
+                        else:
+                            text_parts.append(str(item))
+                    
+                    final_content = "\n".join(text_parts) if text_parts else "No result returned from tool."
+                    
                     messages.append({
                         "tool_call_id": tool_call.id,
                         "role": "tool",
-                        "name": function_name,
-                        "content": str(content)
+                        "content": final_content
                     })
                 except Exception as e:
                     messages.append({
                         "tool_call_id": tool_call.id,
                         "role": "tool",
-                        "name": function_name,
                         "content": f"Error calling tool: {e}"
                     })
             

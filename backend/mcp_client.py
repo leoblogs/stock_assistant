@@ -16,6 +16,23 @@ class MCPManager:
         if local_bin not in env.get("PATH", ""):
             env["PATH"] = f"{local_bin}:{env.get('PATH', '')}"
         return env
+    
+    async def _read_json_rpc(self, stdout: asyncio.StreamReader) -> Dict[str, Any]:
+        """Read a JSON-RPC message from stdout, ignoring any non-JSON lines."""
+        while True:
+            line = await stdout.readline()
+            if not line:
+                raise Exception("Disconnected from MCP server")
+            try:
+                line_str = line.decode().strip()
+                if not line_str:
+                    continue
+                data = json.loads(line_str)
+                if "jsonrpc" in data:
+                    return data
+            except json.JSONDecodeError:
+                # Ignore non-JSON lines (e.g., logs)
+                continue
 
     async def call_mcp_tool(self, server_name: str, tool_name: str, arguments: Dict[str, Any]) -> Any:
         print(f"\n[MCP CALL] Server: {server_name}, Tool: {tool_name}")
@@ -71,7 +88,7 @@ class MCPManager:
                 await process.stdin.drain()
                 
                 # Read init response
-                await process.stdout.readline()
+                await self._read_json_rpc(process.stdout)
                 
                 # 2. Call tool
                 call_msg = {
@@ -87,11 +104,7 @@ class MCPManager:
                 await process.stdin.drain()
                 
                 # Read tool response
-                line = await process.stdout.readline()
-                if not line:
-                    raise Exception("No response from MCP server")
-                
-                response = json.loads(line.decode())
+                response = await self._read_json_rpc(process.stdout)
                 if "error" in response:
                     raise Exception(response["error"].get("message", "Unknown error"))
                 
@@ -153,7 +166,7 @@ class MCPManager:
                     }
                     process.stdin.write((json.dumps(init_msg) + "\n").encode())
                     await process.stdin.drain()
-                    await process.stdout.readline()
+                    await self._read_json_rpc(process.stdout)
                     
                     # 2. List tools
                     list_msg = {
@@ -165,13 +178,11 @@ class MCPManager:
                     process.stdin.write((json.dumps(list_msg) + "\n").encode())
                     await process.stdin.drain()
                     
-                    line = await process.stdout.readline()
-                    if line:
-                        response = json.loads(line.decode())
-                        tools = response.get("result", {}).get("tools", [])
-                        for tool in tools:
-                            tool["server"] = server_config.name
-                            all_tools.append(tool)
+                    response = await self._read_json_rpc(process.stdout)
+                    tools = response.get("result", {}).get("tools", [])
+                    for tool in tools:
+                        tool["server"] = server_config.name
+                        all_tools.append(tool)
                 finally:
                     process.terminate()
                     await process.wait()
