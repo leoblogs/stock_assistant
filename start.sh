@@ -1,33 +1,30 @@
 #!/bin/bash
 
-# Kill any existing processes on port 8000 and 3000
+set -euo pipefail
+
+PROJECT_ROOT="$(cd "$(dirname "$0")" && pwd)"
+cd "$PROJECT_ROOT"
+
 lsof -ti:8000 | xargs -r kill -9 2>/dev/null || true
 lsof -ti:3000 | xargs -r kill -9 2>/dev/null || true
 
 echo "Starting Stock Agent..."
 
-# Add uv to PATH
-export PATH="$HOME/.local/bin:$PATH"
+echo "Syncing Python dependencies..."
+uv sync
 
-# Install backend dependencies if needed
-echo "Installing backend dependencies..."
-pip install -r backend/requirements.txt
+export PYTHONPATH="$PROJECT_ROOT${PYTHONPATH:+:$PYTHONPATH}"
 
-# Start Backend
 echo "Starting Backend on http://localhost:8000..."
-export PYTHONPATH=$PYTHONPATH:.
-python3 backend/main.py &
+uv run python -m backend.main &
 BACKEND_PID=$!
 
-# Start Frontend
 echo "Starting Frontend on http://localhost:3000..."
 cd frontend
-# Install frontend dependencies if needed
 npm install
 npm run dev &
 FRONTEND_PID=$!
 
-# Wait for both
 echo "Stock Agent is running!"
 echo "Access the web interface at http://localhost:3000"
 echo "Press Ctrl+C to stop."

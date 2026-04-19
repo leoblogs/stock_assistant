@@ -1,0 +1,21 @@
+{
+  "models": [
+    {
+      "name": "your-model-name",
+      "api_key": "your-api-key-here",
+      "base_url": "https://your-api-base-url/v3"
+    }
+  ],
+  "mcp_servers": [
+    {
+      "name": "real-time-stock-mcp",
+      "command": "uv",
+      "args": [
+        "run",
+        "real-time-stock-mcp-service"
+      ],
+      "type": "stdio"
+    }
+  ],
+  "current_model": "your-model-name"
+}

@@ -1,12 +1,114 @@
-import React, { useState, useEffect } from 'react';
-import { Send, Settings, User, Bot, Plus, Trash2, Save } from 'lucide-react';
+import React, { useState, useEffect, useRef } from 'react';
+import { Send, Settings, User, Bot, Trash2, Loader2, Database } from 'lucide-react';
+import StockChart from './components/StockChart';
+
+const MessageContent = ({ content }) => {
+  if (!content) return null;
+
+  try {
+    const parts = content.split(/```chart([\s\S]*?)```/);
+    if (parts.length === 1) {
+      return <div className="whitespace-pre-wrap">{content}</div>;
+    }
+
+    return (
+      <div className="flex flex-col gap-4">
+        {parts.map((part, i) => {
+          if (i % 2 === 1) {
+            try {
+              const trimmedPart = part.trim();
+              if (!trimmedPart) {
+                return null;
+              }
+              const chartConfig = JSON.parse(trimmedPart);
+              
+              // 验证必要字段
+              if (!chartConfig.data || !Array.isArray(chartConfig.data)) {
+                console.warn('Chart config missing or invalid data field');
+                return <pre key={i} className="text-yellow-700 bg-yellow-50 p-2 rounded text-sm">Invalid chart data: missing data array</pre>;
+              }
+              
+              return (
+                <StockChart 
+                  key={i} 
+                  data={chartConfig.data} 
+                  series={chartConfig.series} 
+                  title={chartConfig.title} 
+                />
+              );
+            } catch (e) {
+              console.error('Failed to parse chart config', e);
+              return <pre key={i} className="text-red-500 bg-red-50 p-2 rounded text-sm">Invalid chart data</pre>;
+            }
+          }
+          
+          // 忽略空文本块
+          if (part.trim()) {
+            return <div key={i} className="whitespace-pre-wrap">{part}</div>;
+          }
+          return null;
+        })}
+      </div>
+    );
+  } catch (e) {
+    console.error('Error rendering message content:', e);
+    return <div className="whitespace-pre-wrap">{content}</div>;
+  }
+};
+
+// 状态指示器组件
+const StatusIndicator = ({ status }) => {
+  if (!status) return null;
+  
+  const getIcon = () => {
+    switch (status.type) {
+      case 'thinking':
+        return <Loader2 className="w-4 h-4 animate-spin text-blue-500" />;
+      case 'tool_call':
+        return <Database className="w-4 h-4 text-green-500" />;
+      case 'tool_result':
+        return <Database className="w-4 h-4 text-green-600" />;
+      default:
+        return <Bot className="w-4 h-4 text-gray-500" />;
+    }
+  };
+  
+  return (
+    <div className="flex items-start gap-2 p-3 bg-gray-50 rounded-lg text-sm text-gray-600">
+      {getIcon()}
+      <span>{status.content}</span>
+    </div>
+  );
+};
 
 export default function App() {
-  const [messages, setMessages] = useState([]);
+  const [messages, setMessages] = useState(() => {
+    // 从 localStorage 加载消息历史
+    const saved = localStorage.getItem('stock_agent_messages');
+    return saved ? JSON.parse(saved) : [];
+  });
   const [input, setInput] = useState('');
   const [loading, setLoading] = useState(false);
+  const [currentStatus, setCurrentStatus] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [config, setConfig] = useState(null);
+  const messagesEndRef = useRef(null);
+
+  // 自动滚动到底部
+  const scrollToBottom = () => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  };
+
+  useEffect(() => {
+    scrollToBottom();
+  }, [messages, currentStatus]);
+
+  // 保存消息到 localStorage
+  useEffect(() => {
+    if (messages.length > 0) {
+      localStorage.setItem('stock_agent_messages', JSON.stringify(messages));
+    }
+  }, [messages]);
 
   useEffect(() => {
     fetchConfig();
@@ -15,6 +117,9 @@ export default function App() {
   const fetchConfig = async () => {
     try {
       const res = await fetch('/api/config');
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      }
       const data = await res.json();
       setConfig(data);
     } catch (e) {
@@ -25,24 +130,80 @@ export default function App() {
   const handleSendMessage = async () => {
     if (!input.trim() || loading) return;
 
-    const newMessages = [...messages, { role: 'user', content: input }];
+    const userMessage = input.trim();
+    const newMessages = [...messages, { role: 'user', content: userMessage }];
     setMessages(newMessages);
     setInput('');
     setLoading(true);
+    setCurrentStatus({ type: 'thinking', content: '正在连接服务器...' });
 
     try {
       const res = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          query: input,
-          history: messages.map(m => ({ role: m.role === 'bot' ? 'assistant' : 'user', content: m.content }))
+          query: userMessage,
+          history: messages.map(m => ({ 
+            role: m.role === 'bot' ? 'assistant' : 'user', 
+            content: m.content 
+          }))
         })
       });
-      const data = await res.json();
-      setMessages([...newMessages, { role: 'bot', content: data.response }]);
+      
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}: ${res.statusText}`);
+      }
+
+      // 处理 SSE 流式响应
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      let finalContent = '';
+
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+
+        const chunk = decoder.decode(value, { stream: true });
+        const lines = chunk.split('\n');
+
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            const dataStr = line.slice(6);
+            if (dataStr) {
+              try {
+                const event = JSON.parse(dataStr);
+                handleStreamEvent(event);
+              } catch (e) {
+                console.error('Failed to parse SSE event:', e);
+              }
+            }
+          }
+        }
+      }
+
+      function handleStreamEvent(event) {
+        switch (event.type) {
+          case 'thinking':
+          case 'tool_call':
+          case 'tool_result':
+            setCurrentStatus({ type: event.type, content: event.data.content });
+            break;
+          case 'final_response':
+            finalContent = event.data.content;
+            setCurrentStatus(null);
+            setMessages([...newMessages, { role: 'bot', content: finalContent }]);
+            break;
+          case 'error':
+            setCurrentStatus(null);
+            setMessages([...newMessages, { role: 'bot', content: `错误: ${event.data.content}` }]);
+            break;
+        }
+      }
+
     } catch (e) {
-      setMessages([...newMessages, { role: 'bot', content: 'Error: Failed to connect to backend.' }]);
+      console.error('Error:', e);
+      setCurrentStatus(null);
+      setMessages([...newMessages, { role: 'bot', content: `连接错误: ${e.message}` }]);
     } finally {
       setLoading(false);
     }
@@ -56,10 +217,10 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(config)
       });
-      alert('Config saved!');
+      alert('配置已保存！');
       setShowSettings(false);
     } catch (e) {
-      alert('Failed to save config');
+      alert('保存配置失败');
     }
   };
 
@@ -70,20 +231,36 @@ export default function App() {
         {/* Header */}
         <header className="bg-white border-b px-6 py-4 flex justify-between items-center shadow-sm">
           <h1 className="text-xl font-bold text-blue-600">Stock Agent</h1>
-          <button 
-            onClick={() => setShowSettings(!showSettings)}
-            className="p-2 hover:bg-gray-100 rounded-full transition-colors"
-          >
-            <Settings size={20} className="text-gray-600" />
-          </button>
+          <div className="flex items-center gap-2">
+            {messages.length > 0 && (
+              <button 
+                onClick={() => {
+                  if (confirm('确定要清除所有聊天记录吗？')) {
+                    setMessages([]);
+                    localStorage.removeItem('stock_agent_messages');
+                  }
+                }}
+                className="p-2 hover:bg-gray-100 rounded-full transition-colors text-gray-500 hover:text-red-500"
+                title="清除聊天记录"
+              >
+                <Trash2 size={18} />
+              </button>
+            )}
+            <button 
+              onClick={() => setShowSettings(!showSettings)}
+              className="p-2 hover:bg-gray-100 rounded-full transition-colors"
+            >
+              <Settings size={20} className="text-gray-600" />
+            </button>
+          </div>
         </header>
 
         {/* Chat Area */}
         <div className="flex-1 overflow-y-auto p-6 space-y-4">
-          {messages.length === 0 && (
+          {messages.length === 0 && !loading && (
             <div className="text-center text-gray-500 mt-20">
               <Bot size={48} className="mx-auto mb-4 opacity-20" />
-              <p>Hello! Ask me about stocks or market data.</p>
+              <p>你好！可以问我关于股票或市场数据的问题。</p>
             </div>
           )}
           {messages.map((m, i) => (
@@ -94,17 +271,20 @@ export default function App() {
                 <div className="mt-1">
                   {m.role === 'user' ? <User size={16} /> : <Bot size={16} />}
                 </div>
-                <div className="whitespace-pre-wrap">{m.content}</div>
+                <div className="flex-1 min-w-0">
+                  <MessageContent content={m.content} />
+                </div>
               </div>
             </div>
           ))}
-          {loading && (
+          {currentStatus && (
             <div className="flex justify-start">
-              <div className="bg-white text-gray-800 shadow-sm rounded-2xl px-4 py-2 animate-pulse">
-                Thinking...
+              <div className="max-w-[80%]">
+                <StatusIndicator status={currentStatus} />
               </div>
             </div>
           )}
+          <div ref={messagesEndRef} />
         </div>
 
         {/* Input Area */}
@@ -115,15 +295,17 @@ export default function App() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               onKeyPress={(e) => e.key === 'Enter' && handleSendMessage()}
-              placeholder="Ask about stocks (e.g., AAPL price, TSLA analysis)..."
-              className="flex-1 border rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500"
+              placeholder="询问关于股票的问题（例如：贵州茅台股价、宁德时代分析）..."
+              disabled={loading}
+              className="flex-1 border rounded-lg px-4 py-2 focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
             />
             <button
               onClick={handleSendMessage}
-              disabled={loading}
-              className="bg-blue-600 text-white p-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors"
+              disabled={loading || !input.trim()}
+              className="bg-blue-600 text-white p-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center gap-2"
             >
-              <Send size={20} />
+              {loading ? <Loader2 size={20} className="animate-spin" /> : <Send size={20} />}
+              {loading ? '' : ''}
             </button>
           </div>
         </div>
@@ -132,172 +314,27 @@ export default function App() {
       {/* Settings Modal/Sidebar */}
       {showSettings && (
         <div className="w-96 bg-white border-l shadow-xl overflow-y-auto p-6 transition-all">
-          <div className="flex justify-between items-center mb-6">
-            <h2 className="text-xl font-bold">Settings</h2>
-            <button onClick={() => setShowSettings(false)} className="text-gray-400 hover:text-gray-600">×</button>
-          </div>
-
+          <h2 className="text-lg font-bold mb-4">配置</h2>
           {config && (
-            <div className="space-y-8">
-              {/* Models */}
+            <div className="space-y-4">
               <div>
-                <h3 className="font-semibold mb-3 flex items-center gap-2">
-                  <span>Models</span>
-                  <button 
-                    onClick={() => setConfig({...config, models: [...config.models, {name: 'new-model', api_key: ''}]})}
-                    className="text-blue-500 hover:text-blue-700"
-                  >
-                    <Plus size={16} />
-                  </button>
-                </h3>
-                <div className="space-y-4">
-                  {config.models.map((m, i) => (
-                    <div key={i} className="p-3 border rounded-lg bg-gray-50 relative group">
-                      <button 
-                        onClick={() => {
-                          const newModels = config.models.filter((_, idx) => idx !== i);
-                          setConfig({...config, models: newModels});
-                        }}
-                        className="absolute top-2 right-2 text-red-400 hover:text-red-600 opacity-0 group-hover:opacity-100 transition-opacity"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                      <input
-                        className="w-full bg-transparent font-medium mb-1 focus:outline-none"
-                        value={m.name || ''}
-                        onChange={(e) => {
-                          const newModels = [...config.models];
-                          newModels[i].name = e.target.value;
-                          setConfig({...config, models: newModels});
-                        }}
-                      />
-                      <input
-                        type="password"
-                        placeholder="API Key"
-                        className="w-full text-xs p-1 border rounded mb-1"
-                        value={m.api_key || ''}
-                        onChange={(e) => {
-                          const newModels = [...config.models];
-                          newModels[i].api_key = e.target.value;
-                          setConfig({...config, models: newModels});
-                        }}
-                      />
-                      <input
-                        placeholder="Base URL (optional)"
-                        className="w-full text-xs p-1 border rounded"
-                        value={m.base_url || ''}
-                        onChange={(e) => {
-                          const newModels = [...config.models];
-                          newModels[i].base_url = e.target.value;
-                          setConfig({...config, models: newModels});
-                        }}
-                      />
-                    </div>
-                  ))}
-                </div>
+                <label className="block text-sm font-medium mb-2">API Key</label>
+                <input
+                  type="password"
+                  value={config.models[0]?.api_key || ''}
+                  onChange={(e) => {
+                    const newConfig = { ...config };
+                    newConfig.models[0].api_key = e.target.value;
+                    setConfig(newConfig);
+                  }}
+                  className="w-full border rounded px-3 py-2"
+                />
               </div>
-
-              {/* MCP Servers */}
-              <div>
-                <h3 className="font-semibold mb-3 flex items-center gap-2">
-                  <span>MCP Servers</span>
-                  <button 
-                    onClick={() => setConfig({...config, mcp_servers: [...config.mcp_servers, {name: 'new-server', command: 'python3', args: []}]})}
-                    className="text-blue-500 hover:text-blue-700"
-                  >
-                    <Plus size={16} />
-                  </button>
-                </h3>
-                <div className="space-y-4">
-                  {config.mcp_servers.map((s, i) => (
-                    <div key={i} className="p-3 border rounded-lg bg-gray-50 relative group">
-                      <button 
-                         onClick={() => {
-                          const newServers = config.mcp_servers.filter((_, idx) => idx !== i);
-                          setConfig({...config, mcp_servers: newServers});
-                        }}
-                        className="absolute top-2 right-2 text-red-400 hover:text-red-600 opacity-0 group-hover:opacity-100 transition-opacity"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                      <input
-                        className="w-full bg-transparent font-medium mb-1 focus:outline-none"
-                        value={s.name || ''}
-                        onChange={(e) => {
-                          const newServers = [...config.mcp_servers];
-                          newServers[i].name = e.target.value;
-                          setConfig({...config, mcp_servers: newServers});
-                        }}
-                      />
-                      <input
-                        placeholder="Command (e.g. python3)"
-                        className="w-full text-xs p-1 border rounded mb-1"
-                        value={s.command || ''}
-                        onChange={(e) => {
-                          const newServers = [...config.mcp_servers];
-                          newServers[i].command = e.target.value;
-                          setConfig({...config, mcp_servers: newServers});
-                        }}
-                      />
-                      <input
-                        placeholder="Args (comma separated)"
-                        className="w-full text-xs p-1 border rounded mb-1"
-                        value={(s.args || []).join(',')}
-                        onChange={(e) => {
-                          const newServers = [...config.mcp_servers];
-                          newServers[i].args = e.target.value.split(',').filter(a => a.trim());
-                          setConfig({...config, mcp_servers: newServers});
-                        }}
-                      />
-                      <select
-                        className="w-full text-xs p-1 border rounded mb-1 bg-white"
-                        value={s.type || 'stdio'}
-                        onChange={(e) => {
-                          const newServers = [...config.mcp_servers];
-                          newServers[i].type = e.target.value;
-                          setConfig({...config, mcp_servers: newServers});
-                        }}
-                      >
-                        <option value="stdio">stdio (Local)</option>
-                        <option value="streamable_http">streamable_http (Remote)</option>
-                      </select>
-                      {s.type === 'streamable_http' && (
-                        <input
-                          placeholder="HTTP URL"
-                          className="w-full text-xs p-1 border rounded"
-                          value={s.url || ''}
-                          onChange={(e) => {
-                            const newServers = [...config.mcp_servers];
-                            newServers[i].url = e.target.value;
-                            setConfig({...config, mcp_servers: newServers});
-                          }}
-                        />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </div>
-
-              {/* Current Model Select */}
-              <div>
-                <h3 className="font-semibold mb-3">Active Model</h3>
-                <select 
-                  className="w-full p-2 border rounded-lg bg-white"
-                  value={config.current_model}
-                  onChange={(e) => setConfig({...config, current_model: e.target.value})}
-                >
-                  {config.models.map(m => (
-                    <option key={m.name} value={m.name}>{m.name}</option>
-                  ))}
-                </select>
-              </div>
-
-              <button 
+              <button
                 onClick={handleSaveConfig}
-                className="w-full bg-green-600 text-white py-3 rounded-lg flex items-center justify-center gap-2 hover:bg-green-700 transition-colors"
+                className="w-full bg-blue-600 text-white py-2 rounded hover:bg-blue-700"
               >
-                <Save size={18} />
-                Save All Settings
+                保存
               </button>
             </div>
           )}

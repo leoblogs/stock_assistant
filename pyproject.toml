@@ -1,0 +1,21 @@
+[project]
+name = "stock-agent"
+version = "0.1.0"
+description = "Stock Agent - 股票智能分析系统"
+requires-python = ">=3.12"
+dependencies = [
+  "fastapi",
+  "uvicorn",
+  "openai",
+  "pydantic",
+  "python-dotenv",
+  "httpx",
+  "real-time-stock-mcp-service",
+  "fastmcp",
+]
+
+[tool.uv.workspace]
+members = ["mcp_servers/real-time-stock-mcp-service"]
+
+[tool.uv.sources]
+real-time-stock-mcp-service = { workspace = true }
