@@ -146,6 +146,26 @@ class LLMClient:
             temperature=0.7
         )
 
+    async def chat_completion_stream(self, messages: List[Dict[str, Any]], tools: List[Dict[str, Any]]):
+        """
+        执行流式 LLM 对话请求，支持 function calling。
+
+        Args:
+            messages: 消息历史
+            tools:    function calling 工具列表
+
+        Returns:
+            Async generator of chat completion chunks
+        """
+        stream = await self.client.chat.completions.create(
+            model=self.model_config.name,
+            messages=messages,
+            tools=tools,
+            temperature=0.7,
+            stream=True
+        )
+        return stream
+
 
 class StockAgent:
     """
@@ -227,28 +247,79 @@ class StockAgent:
 
         while iteration < max_iterations:
             iteration += 1
-            
+
             yield "thinking", {"content": f"正在思考（第 {iteration} 步）..."}
 
-            # 调用 LLM
-            response = await llm_client.chat_completion(state.messages, state.tools)
-            choice = response.choices[0]
-            message = choice.message
+            # 调用 LLM（使用流式模式以支持打字机效果）
+            stream = await llm_client.chat_completion_stream(state.messages, state.tools)
 
-            # 添加助手消息到状态
-            state.messages.append(message.model_dump(exclude_none=True))
+            # 收集流式响应
+            full_content = ""
+            tool_calls = []
+            finish_reason = None
+
+            async for chunk in stream:
+                choice = chunk.choices[0]
+                delta = choice.delta
+
+                # 收集 content
+                if delta.content:
+                    full_content += delta.content
+
+                # 收集 function call
+                if delta.tool_calls:
+                    for tool_call_delta in delta.tool_calls:
+                        # 确保 tool_calls 列表有足够的元素
+                        while len(tool_calls) <= tool_call_delta.index:
+                            tool_calls.append({
+                                "id": "",
+                                "type": "function",
+                                "function": {
+                                    "name": "",
+                                    "arguments": ""
+                                }
+                            })
+                        tc = tool_calls[tool_call_delta.index]
+                        if tool_call_delta.id:
+                            tc["id"] = tool_call_delta.id
+                        if tool_call_delta.function:
+                            if tool_call_delta.function.name:
+                                tc["function"]["name"] += tool_call_delta.function.name
+                            if tool_call_delta.function.arguments:
+                                tc["function"]["arguments"] += tool_call_delta.function.arguments
+
+                if choice.finish_reason:
+                    finish_reason = choice.finish_reason
+
+            # 构建完整消息
+            if full_content or tool_calls:
+                assistant_message = {
+                    "role": "assistant",
+                    "content": full_content if full_content else None
+                }
+                if tool_calls:
+                    assistant_message["tool_calls"] = tool_calls
+                state.messages.append(assistant_message)
 
             # 检查是否有工具调用
-            if not message.tool_calls or len(message.tool_calls) == 0:
-                # 无工具调用，返回最终响应
-                content = message.content or ""
-                yield "final_response", {"content": content}
+            if not tool_calls or len(tool_calls) == 0:
+                # 无工具调用，返回最终响应（流式发送每个 chunk）
+                if full_content:
+                    content_so_far = ""
+                    chunk_size = 3
+                    for i in range(0, len(full_content), chunk_size):
+                        chunk = full_content[i:i + chunk_size]
+                        content_so_far += chunk
+                        yield "final_response", {"content": content_so_far}
+                    yield "final_response", {"content": full_content, "done": True}
+                else:
+                    yield "final_response", {"content": "", "done": True}
                 return
 
             # 有工具调用，执行工具
-            for tool_call in message.tool_calls:
-                function_name = tool_call.function.name
-                arguments = json.loads(tool_call.function.arguments)
+            for tool_call in tool_calls:
+                function_name = tool_call["function"]["name"]
+                arguments = json.loads(tool_call["function"]["arguments"])
 
                 # 友好的工具名称显示
                 tool_display_name = self._get_tool_display_name(function_name, arguments)
@@ -256,14 +327,14 @@ class StockAgent:
 
                 # 执行工具调用
                 tool_result = await tool_handler.handle_tool_call(function_name, arguments)
-                
+
                 # 添加工具响应消息
                 state.messages.append({
                     "role": "tool",
-                    "tool_call_id": tool_call.id,
+                    "tool_call_id": tool_call["id"],
                     "content": tool_result
                 })
-                
+
                 yield "tool_result", {"content": f"获取数据完成: {tool_display_name}"}
 
         # 超过最大迭代次数

@@ -92,6 +92,9 @@ export default function App() {
   const [currentStatus, setCurrentStatus] = useState(null);
   const [showSettings, setShowSettings] = useState(false);
   const [config, setConfig] = useState(null);
+  const [currentSteps, setCurrentSteps] = useState([]);
+  const currentStepsRef = useRef([]);  // 用 ref 避免闭包过期问题
+  const [expandedSteps, setExpandedSteps] = useState({});
   const messagesEndRef = useRef(null);
 
   // 自动滚动到底部
@@ -136,6 +139,9 @@ export default function App() {
     setInput('');
     setLoading(true);
     setCurrentStatus({ type: 'thinking', content: '正在连接服务器...' });
+    // 重置当前步骤
+    setCurrentSteps([]);
+    currentStepsRef.current = [];
 
     try {
       const res = await fetch('/api/chat', {
@@ -143,67 +149,173 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           query: userMessage,
-          history: messages.map(m => ({ 
-            role: m.role === 'bot' ? 'assistant' : 'user', 
-            content: m.content 
+          history: messages.map(m => ({
+            role: m.role === 'bot' ? 'assistant' : 'user',
+            content: m.content
           }))
         })
       });
-      
+
       if (!res.ok) {
         throw new Error(`HTTP ${res.status}: ${res.statusText}`);
       }
 
-      // 处理 SSE 流式响应
       const reader = res.body.getReader();
       const decoder = new TextDecoder();
-      let finalContent = '';
+      let streamedContent = '';
+      let botMessageIndex = newMessages.length;
+      let typingTimeout = null;
+
+      // SSE 事件缓冲区：解决跨 chunk 截断问题
+      let sseBuffer = '';
+
+      const processStreamEvent = (event) => {
+        switch (event.type) {
+          case 'thinking':
+          case 'tool_call':
+          case 'tool_result':
+            setCurrentStatus({ type: event.type, content: event.data.content });
+            // 保存执行步骤，同时更新 ref
+            setCurrentSteps(prev => {
+              const updated = [...prev, {
+                type: event.type,
+                content: event.data.content,
+                timestamp: Date.now()
+              }];
+              currentStepsRef.current = updated;
+              return updated;
+            });
+            break;
+          case 'final_response':
+            const fullContent = event.data.content;
+            if (event.data.done) {
+              setCurrentStatus(null);
+              // 完成时将步骤与消息关联，使用 ref 获取最新步骤避免闭包过期
+              const finalSteps = currentStepsRef.current;
+              setMessages(prev => {
+                const updated = [...prev];
+                if (updated[botMessageIndex] && updated[botMessageIndex].role === 'bot') {
+                  updated[botMessageIndex] = {
+                    ...updated[botMessageIndex],
+                    content: fullContent,
+                    steps: finalSteps
+                  };
+                } else {
+                  updated.push({
+                    role: 'bot',
+                    content: fullContent,
+                    steps: finalSteps
+                  });
+                }
+                return updated;
+              });
+              // 重置步骤
+              setCurrentSteps([]);
+              currentStepsRef.current = [];
+              // 清除打字超时
+              if (typingTimeout) {
+                clearTimeout(typingTimeout);
+                typingTimeout = null;
+              }
+            } else {
+              // 实现打字机效果：直接更新消息内容，不做逐字动画
+              // 后端已经分 chunk 发送，前端直接展示即可
+              if (typingTimeout) {
+                clearTimeout(typingTimeout);
+                typingTimeout = null;
+              }
+              setMessages(prev => {
+                const updated = [...prev];
+                if (updated[botMessageIndex] && updated[botMessageIndex].role === 'bot') {
+                  updated[botMessageIndex] = {
+                    ...updated[botMessageIndex],
+                    content: fullContent
+                  };
+                } else {
+                  updated.push({
+                    role: 'bot',
+                    content: fullContent
+                  });
+                }
+                return updated;
+              });
+            }
+            break;
+          case 'error':
+            setCurrentStatus(null);
+            const errorSteps = currentStepsRef.current;
+            setMessages([...newMessages, {
+              role: 'bot',
+              content: `错误: ${event.data.content}`,
+              steps: errorSteps
+            }]);
+            setCurrentSteps([]);
+            currentStepsRef.current = [];
+            if (typingTimeout) {
+              clearTimeout(typingTimeout);
+              typingTimeout = null;
+            }
+            break;
+        }
+      };
 
       while (true) {
         const { done, value } = await reader.read();
         if (done) break;
 
         const chunk = decoder.decode(value, { stream: true });
-        const lines = chunk.split('\n');
+        sseBuffer += chunk;
 
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            const dataStr = line.slice(6);
-            if (dataStr) {
-              try {
-                const event = JSON.parse(dataStr);
-                handleStreamEvent(event);
-              } catch (e) {
-                console.error('Failed to parse SSE event:', e);
+        // SSE 协议用 \n\n 分隔事件，最后一个片段可能不完整，保留在缓冲中
+        const parts = sseBuffer.split('\n\n');
+        sseBuffer = parts.pop() || '';
+
+        for (const part of parts) {
+          const lines = part.split('\n');
+          for (const line of lines) {
+            if (line.startsWith('data: ')) {
+              const dataStr = line.slice(6);
+              if (dataStr) {
+                try {
+                  const event = JSON.parse(dataStr);
+                  processStreamEvent(event);
+                } catch (e) {
+                  console.error('Failed to parse SSE event:', e);
+                }
               }
             }
           }
         }
       }
 
-      function handleStreamEvent(event) {
-        switch (event.type) {
-          case 'thinking':
-          case 'tool_call':
-          case 'tool_result':
-            setCurrentStatus({ type: event.type, content: event.data.content });
-            break;
-          case 'final_response':
-            finalContent = event.data.content;
-            setCurrentStatus(null);
-            setMessages([...newMessages, { role: 'bot', content: finalContent }]);
-            break;
-          case 'error':
-            setCurrentStatus(null);
-            setMessages([...newMessages, { role: 'bot', content: `错误: ${event.data.content}` }]);
-            break;
+      // 处理缓冲区中剩余的数据（连接关闭后可能还有未处理的事件）
+      if (sseBuffer) {
+        const lines = sseBuffer.split('\n');
+        for (const line of lines) {
+          if (line.startsWith('data: ')) {
+            const dataStr = line.slice(6);
+            if (dataStr) {
+              try {
+                const event = JSON.parse(dataStr);
+                processStreamEvent(event);
+              } catch (e) {
+                console.error('Failed to parse SSE event from buffer:', e);
+              }
+            }
+          }
         }
       }
 
     } catch (e) {
       console.error('Error:', e);
       setCurrentStatus(null);
-      setMessages([...newMessages, { role: 'bot', content: `连接错误: ${e.message}` }]);
+      setMessages([...newMessages, {
+        role: 'bot',
+        content: `连接错误: ${e.message}`,
+        steps: currentStepsRef.current
+      }]);
+      setCurrentSteps([]);
+      currentStepsRef.current = [];
     } finally {
       setLoading(false);
     }
@@ -275,6 +387,46 @@ export default function App() {
                   <MessageContent content={m.content} />
                 </div>
               </div>
+              
+              {/* 执行步骤展示 - 只显示 bot 消息的步骤 */}
+              {m.role === 'bot' && m.steps && m.steps.length > 0 && (
+                <div className="ml-10 mt-1 max-w-[75%]">
+                  <div 
+                    className="bg-white rounded-lg shadow-sm overflow-hidden"
+                    style={{ borderTop: '2px solid #f0f0f0' }}
+                  >
+                    <div 
+                      className="flex items-center justify-between p-2 border-b cursor-pointer hover:bg-gray-50"
+                      onClick={() => setExpandedSteps(prev => ({
+                        ...prev,
+                        [i]: !prev[i]
+                      }))}
+                    >
+                      <div className="flex items-center gap-2">
+                        <Database size={14} className="text-blue-500" />
+                        <span className="text-xs font-medium text-gray-700">执行步骤 ({m.steps.length})</span>
+                      </div>
+                      <div className="text-gray-500 text-xs">
+                        {expandedSteps[i] ? '▼' : '▶'}
+                      </div>
+                    </div>
+                    {expandedSteps[i] && (
+                      <div className="p-2 space-y-1">
+                        {m.steps.map((step, index) => (
+                          <div key={index} className="flex items-start gap-2">
+                            <div className="mt-1">
+                              {step.type === 'thinking' && <Loader2 className="w-2.5 h-2.5 text-blue-500" />}
+                              {step.type === 'tool_call' && <Database className="w-2.5 h-2.5 text-green-500" />}
+                              {step.type === 'tool_result' && <Database className="w-2.5 h-2.5 text-green-600" />}
+                            </div>
+                            <span className="text-xs text-gray-600">{step.content}</span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           ))}
           {currentStatus && (
@@ -284,6 +436,7 @@ export default function App() {
               </div>
             </div>
           )}
+          
           <div ref={messagesEndRef} />
         </div>
 
