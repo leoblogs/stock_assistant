@@ -67,3 +67,12 @@ def get_current_model_config() -> Optional[ModelConfig]:
         if model.name == config.current_model:
             return model
     return None
+
+
+def get_model_config(name: str) -> Optional[ModelConfig]:
+    """按名称查找模型配置，未找到返回 None。"""
+    config = load_config()
+    for model in config.models:
+        if model.name == name:
+            return model
+    return None

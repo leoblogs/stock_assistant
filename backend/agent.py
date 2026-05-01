@@ -18,7 +18,7 @@
 import json
 from typing import List, Dict, Any, Optional, Callable, AsyncGenerator, Tuple
 from openai import AsyncOpenAI
-from backend.config import load_config, get_current_model_config, ModelConfig
+from backend.config import load_config, get_current_model_config, get_model_config, ModelConfig
 from backend.mcp_client import MCPManager
 from backend.prompt_manager import PromptManager
 
@@ -208,9 +208,14 @@ class StockAgent:
                 final_response = data.get("content", "")
         return final_response
 
-    async def chat_stream(self, query: str, history: Optional[List[Dict[str, Any]]] = None) -> AsyncGenerator[Tuple[str, Dict[str, Any]], None]:
+    async def chat_stream(self, query: str, history: Optional[List[Dict[str, Any]]] = None, model_name: Optional[str] = None) -> AsyncGenerator[Tuple[str, Dict[str, Any]], None]:
         """
         执行完整的对话流程（流式版），生成事件流。
+
+        Args:
+            query:      用户输入
+            history:    可选历史消息
+            model_name: 可选模型名，不传则使用 config 中的 current_model
 
         Yields:
             (event_type, data) 元组
@@ -222,7 +227,7 @@ class StockAgent:
 
         # Step 2: 构建状态
         state = AgentState()
-        state.model_config = get_current_model_config()
+        state.model_config = get_model_config(model_name) if model_name else get_current_model_config()
         
         tool_handler = ToolHandler(self.mcp_manager)
         state.tools = await tool_handler.get_tools_for_llm()
@@ -250,26 +255,36 @@ class StockAgent:
 
             yield "thinking", {"content": f"正在思考（第 {iteration} 步）..."}
 
-            # 调用 LLM（使用流式模式以支持打字机效果）
+            # 调用 LLM（流式模式，实时将内容推送到前端）
             stream = await llm_client.chat_completion_stream(state.messages, state.tools)
 
-            # 收集流式响应
+            # 收集流式响应——边接收边推送，实现真正的实时流式输出
             full_content = ""
+            full_reasoning = ""
             tool_calls = []
-            finish_reason = None
 
             async for chunk in stream:
                 choice = chunk.choices[0]
                 delta = choice.delta
 
-                # 收集 content
+                # 部分 LLM 提供商的流式响应可能发送 delta=None 的终止 chunk
+                if delta is None:
+                    continue
+
+                # 收集模型推理内容（DeepSeek thinking mode）
+                # 必须保存 reasoning_content 并在后续请求中回传
+                if hasattr(delta, 'reasoning_content') and delta.reasoning_content:
+                    full_reasoning += delta.reasoning_content
+                    yield "reasoning", {"content": delta.reasoning_content, "done": False}
+
+                # 实时推送文本内容（真正的流式体验）
                 if delta.content:
                     full_content += delta.content
+                    yield "final_response", {"content": full_content, "done": False}
 
                 # 收集 function call
                 if delta.tool_calls:
                     for tool_call_delta in delta.tool_calls:
-                        # 确保 tool_calls 列表有足够的元素
                         while len(tool_calls) <= tool_call_delta.index:
                             tool_calls.append({
                                 "id": "",
@@ -288,29 +303,27 @@ class StockAgent:
                             if tool_call_delta.function.arguments:
                                 tc["function"]["arguments"] += tool_call_delta.function.arguments
 
-                if choice.finish_reason:
-                    finish_reason = choice.finish_reason
+            # 推理流结束
+            if full_reasoning:
+                yield "reasoning", {"content": full_reasoning, "done": True}
 
-            # 构建完整消息
-            if full_content or tool_calls:
+            # 构建完整消息追加到对话历史
+            if full_content or full_reasoning or tool_calls:
                 assistant_message = {
                     "role": "assistant",
                     "content": full_content if full_content else None
                 }
+                # DeepSeek thinking mode: 必须回传 reasoning_content
+                if full_reasoning:
+                    assistant_message["reasoning_content"] = full_reasoning
                 if tool_calls:
                     assistant_message["tool_calls"] = tool_calls
                 state.messages.append(assistant_message)
 
             # 检查是否有工具调用
             if not tool_calls or len(tool_calls) == 0:
-                # 无工具调用，返回最终响应（流式发送每个 chunk）
+                # 无工具调用，标记流式输出完成
                 if full_content:
-                    content_so_far = ""
-                    chunk_size = 3
-                    for i in range(0, len(full_content), chunk_size):
-                        chunk = full_content[i:i + chunk_size]
-                        content_so_far += chunk
-                        yield "final_response", {"content": content_so_far}
                     yield "final_response", {"content": full_content, "done": True}
                 else:
                     yield "final_response", {"content": "", "done": True}

@@ -2,17 +2,155 @@
 @tailwind components;
 @tailwind utilities;
 
-body {
+* {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Roboto', 'Oxygen',
-    'Ubuntu', 'Cantarell', 'Fira Sans', 'Droid Sans', 'Helvetica Neue',
+  padding: 0;
+  box-sizing: border-box;
+}
+
+body {
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', 'Helvetica Neue', Helvetica, Arial,
     sans-serif;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
-  background-color: #f9fafb;
+  background-color: #fdfdfd;
+  color: #1f2937;
 }
 
-code {
-  font-family: source-code-pro, Menlo, Monaco, Consolas, 'Courier New',
-    monospace;
+/* Scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #d1d5db;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #9ca3af;
+}
+
+/* Markdown content within messages */
+.message-content h1, .message-content h2, .message-content h3,
+.message-content h4, .message-content h5, .message-content h6 {
+  font-weight: 600;
+  line-height: 1.4;
+  margin-top: 1.25em;
+  margin-bottom: 0.5em;
+}
+.message-content h1 { font-size: 1.4em; }
+.message-content h2 { font-size: 1.25em; }
+.message-content h3 { font-size: 1.1em; }
+
+.message-content p {
+  margin: 0.5em 0;
+  line-height: 1.75;
+}
+
+.message-content ul, .message-content ol {
+  padding-left: 1.5em;
+  margin: 0.5em 0;
+}
+.message-content li {
+  margin: 0.25em 0;
+  line-height: 1.7;
+}
+
+.message-content table {
+  border-collapse: collapse;
+  width: 100%;
+  margin: 0.75em 0;
+  font-size: 0.875em;
+}
+.message-content th,
+.message-content td {
+  border: 1px solid #e5e7eb;
+  padding: 0.5em 0.75em;
+  text-align: left;
+}
+.message-content th {
+  background: #f9fafb;
+  font-weight: 600;
+  color: #374151;
+}
+.message-content tr:nth-child(even) td {
+  background: #f9fafb;
+}
+
+.message-content pre {
+  background: #1e1e1e;
+  color: #d4d4d4;
+  border-radius: 0.75rem;
+  padding: 1rem 1.25rem;
+  margin: 0.75em 0;
+  overflow-x: auto;
+  font-size: 0.8125em;
+  line-height: 1.6;
+}
+.message-content pre code {
+  background: none;
+  padding: 0;
+  color: inherit;
+  font-size: inherit;
+}
+
+.message-content code {
+  background: #f3f4f6;
+  color: #e11d48;
+  padding: 0.15em 0.4em;
+  border-radius: 0.3em;
+  font-size: 0.875em;
+  font-family: 'SF Mono', 'Fira Code', 'Fira Mono', Menlo, Consolas, monospace;
+}
+
+.message-content a {
+  color: #4f46e5;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.message-content a:hover {
+  color: #4338ca;
+}
+
+.message-content hr {
+  border: none;
+  border-top: 1px solid #e5e7eb;
+  margin: 1em 0;
+}
+
+.message-content strong {
+  font-weight: 600;
+  color: #1f2937;
+}
+
+.message-content blockquote {
+  border-left: 3px solid #4f46e5;
+  padding-left: 1em;
+  margin: 0.75em 0;
+  color: #6b7280;
+}
+
+/* User message text stays white */
+.user-message .message-content strong {
+  color: inherit;
+}
+.user-message .message-content code {
+  background: rgba(255,255,255,0.2);
+  color: inherit;
+}
+.user-message .message-content a {
+  color: inherit;
+  text-decoration: underline;
+}
+.user-message .message-content pre {
+  background: rgba(0,0,0,0.3);
+}
+.user-message .message-content th {
+  background: rgba(255,255,255,0.1);
+}
+.user-message .message-content tr:nth-child(even) td {
+  background: rgba(255,255,255,0.05);
 }
